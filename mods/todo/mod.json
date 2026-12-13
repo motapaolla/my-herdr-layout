@@ -1,0 +1,8 @@
+{
+  "place": "none",
+  "title": "To-do",
+  "overlay": { "kind": "window", "key": "todo", "width": 360, "height": 440 },
+  "palette": [
+    { "title": "To-do", "command": "mod.open", "args": { "name": "todo" }, "words": "todo tasks checklist" }
+  ]
+}
