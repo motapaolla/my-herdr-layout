@@ -54,7 +54,10 @@ Current additions:
 |---|---|
 | Agent Usage in the sidebar, below Agents | Always visible; Full/Compact switch in its footer |
 | To-do: a checklist per space, in a floating window (`mods/todo`, lists in `~/.config/herdr-todo/<space id>.md`) | Cmd-Shift-P → "To-do" (again closes it) |
-| Changes panel as a folder tree (`mods/my-changes`, our copy of Herdr's `changes`) | The Changes button, as before; click a folder to fold it |
+| Changes panel as a folder tree (`mods/my-changes`, our copy of Herdr's `changes`) | The Changes button, as before; click a folder to fold it; uncheck files or folders to leave them out of the commit (all start checked); Push ↑N beside Commit (Publish for a branch with no upstream; never forced, fails instead of asking for a password) |
+| Brutal Metrics: tokens, cache and context per agent (`mods/agent-metrics`, from [coldtatooine/brutal-metrics](https://github.com/coldtatooine/brutal-metrics) @ `b6f2bf7`; needs `python3`; shows each session's login email; our change, marked `my-herdr`: rows without the avatar and agent logo, showing tokens / cost; COST cell in place of PLUGINS, no COST view; a HISTORY section under the cards with every past Claude Code and Codex conversation of the focused terminal's repo (`history.py`, cache in `~/.cache/herdr-metrics-history.json`), each with ARCHIVE (Codex: `codex archive`/`unarchive`, the same archive the Codex app uses; Claude Code has none, so a mark in Herdr's shared state; `N ARCHIVED` shows them again; clicking one opens it in a new tab with `claude --resume` or `codex resume`); live Claude sessions detected on macOS too) | The Metrics button, after Changes |
+| Kanban: the Claude Code and Codex conversations of the focused terminal's repo in To do / Doing / Done (`mods/kanban`; needs `python3`; reads `~/.claude` and `~/.codex`; boards in `~/.config/herdr-kanban/<repo>.json`). Cards are conversations, not terminals: "+" on a column adds one, ‹ › move it, × takes it off; clicking an open one goes to its agent, a closed one resumes with `claude --resume` or `codex resume`. Codex cards carry a CODEX tag and count as open only while a Herdr Codex agent shows them | The Kanban button, after Metrics |
+| Tab row with the Metrics and Kanban buttons (`mods/my-sheet-tabs`, our copy of Herdr's `sheet-tabs`) | Always visible |
 
 ---
 
@@ -62,7 +65,9 @@ Current additions:
 
 `make status` shows `built from` behind `herdr` when an update arrived. Run `make rebuild`. If an addition fails because Herdr renamed or removed a node, `make ids` shows the new ids.
 
-`my-changes` is a copy and does not follow Herdr's updates to the Changes panel. `make status` says when Herdr's `changes/main.js` no longer matches `upstream/changes-main.js` (the version the copy was made from). Then diff the two, bring what matters into `mods/my-changes/main.js` (our changes are marked `TREE`), copy the new file to `upstream/changes-main.js`, and run `make test mods`.
+`my-changes` is a copy and does not follow Herdr's updates to the Changes panel. `make status` says when Herdr's `changes/main.js` no longer matches `upstream/changes-main.js` (the version the copy was made from). Then diff the two, bring what matters into `mods/my-changes/main.js` (our changes are marked `TREE`, `SYNTAX`, `SELECT` and `PUSH`), copy the new file to `upstream/changes-main.js`, and run `make test mods`.
+
+`my-sheet-tabs` works the same way against `upstream/sheet-tabs-main.js`. Our changes are marked `my-herdr` and are small: `"metrics"` and `"kanban"` added to `enabled`, their widths in `panelWidths`/`iconWidths`, and their buttons after Changes.
 
 ---
 

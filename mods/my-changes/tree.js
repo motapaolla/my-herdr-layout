@@ -42,3 +42,22 @@ export function treeRows(files, folded = new Set()) {
   walk(root, 0);
   return rows;
 }
+
+// SELECT: which files go into the commit. The panel keeps the unchecked paths
+// (`excluded`), so a file that shows up later starts checked.
+// prefix: a file path, a folder path, or "" for the whole list.
+const under = (path, prefix) => prefix === "" || path === prefix || path.startsWith(prefix + "/");
+
+// "all" | "none" | "some" for the files under prefix.
+export function selectionState(files, prefix, excluded) {
+  let on = 0, off = 0;
+  for (const f of files) if (under(f.path, prefix)) excluded.has(f.path) ? off++ : on++;
+  return off === 0 ? "all" : on === 0 ? "none" : "some";
+}
+
+// New excluded set: unchecks everything under prefix if all of it was checked, else checks it all.
+export function toggleSelection(files, prefix, excluded) {
+  const next = new Set(excluded), uncheck = selectionState(files, prefix, excluded) === "all";
+  for (const f of files) if (under(f.path, prefix)) uncheck ? next.add(f.path) : next.delete(f.path);
+  return next;
+}

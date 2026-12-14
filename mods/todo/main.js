@@ -1,4 +1,7 @@
 // To-do: a checklist per space, in a floating window opened from the palette.
+// Done tasks sink below the open ones; unchecking one puts it back at the end of the open ones.
+// Double-click a task to edit it: Enter or clicking away saves, Escape cancels,
+// an empty text removes the task.
 // Each space's list is a markdown file, ~/.config/herdr-todo/<space id>.md
 // (the folder is created by `make mods`):
 //   # <space name>
@@ -15,6 +18,9 @@ const parse = (text) => (text ?? "").split("\n")
   .filter(Boolean)
   .map((m) => ({ done: m[1] !== " ", text: m[2] }));
 
+// Open tasks first, done tasks after, each group keeping its order.
+const sortDone = (items) => [...items.filter((i) => !i.done), ...items.filter((i) => i.done)];
+
 const format = (name, items) =>
   `# ${name}\n\n${items.map((i) => `- [${i.done ? "x" : " "}] ${i.text}`).join("\n")}\n`;
 
@@ -26,6 +32,10 @@ export default class Todo extends View {
     this.error = null;
     this.input = InputState.new({ placeholder: "Add a task, Enter to save" });
     this.input.on("submit", (_e, cx) => this.add(cx));
+    this.editing = null; // { index, text } of the task being edited
+    this.edit = InputState.new({});
+    this.edit.on("submit", (_e, cx) => this.commit(cx));
+    this.edit.on("blur", (_e, cx) => this.commit(cx));
     this.handle = cx.focus_handle();
     if (checking()) return;
     this.input.focus();
@@ -40,7 +50,7 @@ export default class Todo extends View {
       try {
         const text = await readTextFile(this.path(space.id));
         if (this.space !== space.id) return;
-        this.raw = text; this.items = parse(text);
+        this.raw = text; this.items = sortDone(parse(text));
       } catch (e) { this.error = String(e); }
       cx.notify();
     });
@@ -72,8 +82,30 @@ export default class Todo extends View {
   update(change, cx) {
     const space = this.current();
     if (!space) return;
-    this.items = change(this.items);
+    this.items = sortDone(change(this.items));
     this.save(space, cx); cx.notify();
+  }
+
+  startEdit(i, cx) {
+    this.editing = { index: i, text: this.items[i].text };
+    this.edit.set_value(this.items[i].text);
+    this.edit.focus(); cx.notify();
+  }
+
+  // Ends the edit first, so the blur that follows submit or cancel does nothing.
+  commit(cx) {
+    const edit = this.editing;
+    if (!edit) return;
+    this.editing = null;
+    const text = this.edit.value().trim();
+    const same = (x, j) => j === edit.index && x.text === edit.text; // list may have reloaded meanwhile
+    if (text === edit.text) { cx.notify(); return; }
+    this.update((xs) => (text ? xs.map((x, j) => (same(x, j) ? { ...x, text } : x)) : xs.filter((x, j) => !same(x, j))), cx);
+  }
+
+  cancel(cx) {
+    this.editing = null;
+    this.edit.blur(); cx.notify();
   }
 
   current() { return spaces().find((s) => s.active) ?? null; }
@@ -91,9 +123,14 @@ export default class Todo extends View {
         .flex().items_center().justify_center().text_size(10).text_color(t.accent_foreground)
         .on_click((_e, cx) => this.update((xs) => xs.map((x, j) => (j === i ? { ...x, done: !x.done } : x)), cx))
         .when(item.done, (el) => el.child("✓")))
-      .child(div().flex_1().min_w(0).text_size(13)
-        .text_color(item.done ? t.dim : t.foreground).when(item.done, (el) => el.line_through())
-        .child(item.text))
+      .child(this.editing?.index === i
+        ? div().flex_1().min_w(0)
+          .on_key_down((e, cx) => { if (e.key === "escape") { this.cancel(cx); cx.stop_propagation(); } })
+          .child(Input.new(this.edit).h(24).px(6).rounded(5).border_1().border_color(t.accent).bg(t.background).text_size(13))
+        : div().id(`text-${i}`).flex_1().min_w(0).text_size(13)
+          .text_color(item.done ? t.dim : t.foreground).when(item.done, (el) => el.line_through())
+          .on_click((e, cx) => { if (e.click_count === 2) this.startEdit(i, cx); })
+          .child(item.text))
       .child(div().id(`del-${i}`).px(4).text_size(12).text_color(t.dim).hover((s) => s.text_color(t.foreground))
         .on_click((_e, cx) => this.update((xs) => xs.filter((_x, j) => j !== i), cx))
         .child("×"));

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { treeRows } from "../mods/my-changes/tree.js";
+import { treeRows, selectionState, toggleSelection } from "../mods/my-changes/tree.js";
 
 const f = (path, add = 0, del = 0) => ({ path, add, del, status: "M" });
 const show = (rows) => rows.map((r) => `${"  ".repeat(r.depth)}${r.kind === "dir" ? (r.open ? "v " : "> ") : ""}${r.name}`);
@@ -42,4 +42,39 @@ test("file rows keep the original file object and full path", () => {
   const row = treeRows([file]).find((r) => r.kind === "file");
   assert.equal(row.file, file);
   assert.equal(row.path, "docs/plans/a.md");
+});
+
+// SELECT
+const files = [f("a/x.js"), f("a/b/y.js"), f("ab/z.js"), f("c.js")];
+
+test("selection starts all checked, for a file, a folder and the root", () => {
+  const none = new Set();
+  assert.equal(selectionState(files, "", none), "all");
+  assert.equal(selectionState(files, "a", none), "all");
+  assert.equal(selectionState(files, "c.js", none), "all");
+});
+
+test("unchecking one file makes its folders partial", () => {
+  const ex = toggleSelection(files, "a/b/y.js", new Set());
+  assert.deepEqual([...ex], ["a/b/y.js"]);
+  assert.equal(selectionState(files, "a/b", ex), "none");
+  assert.equal(selectionState(files, "a", ex), "some");
+  assert.equal(selectionState(files, "", ex), "some");
+});
+
+test("a folder prefix does not match a sibling with the same start", () => {
+  const ex = toggleSelection(files, "a", new Set());
+  assert.deepEqual([...ex].sort(), ["a/b/y.js", "a/x.js"]);
+  assert.equal(selectionState(files, "ab", ex), "all");
+});
+
+test("toggling a partial folder checks everything in it", () => {
+  const ex = toggleSelection(files, "a", new Set(["a/x.js", "c.js"]));
+  assert.deepEqual([...ex], ["c.js"]);
+});
+
+test("toggling the root when all checked unchecks everything", () => {
+  const ex = toggleSelection(files, "", new Set());
+  assert.equal(ex.size, files.length);
+  assert.equal(selectionState(files, "", ex), "none");
 });

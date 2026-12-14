@@ -14,3 +14,14 @@ add_child("sidebar-lists"; { id: "usage", type: "block", size: { weight: 1 }, mi
 
 # Changes panel as a tree of folders: our copy of Herdr's `changes` (mods/my-changes).
 | set_mod("changes"; "my-changes")
+
+# Brutal Metrics (tokens, cache, context per agent) as a right-panel view: mods/agent-metrics,
+# vendored from github.com/coldtatooine/brutal-metrics @ b6f2bf7.
+| add_child("panel-body"; { id: "metrics", type: "block", content: { mod: "agent-metrics" } })
+
+# Tab row with a Metrics button after Changes: our copy of Herdr's `sheet-tabs` (mods/my-sheet-tabs).
+| set_mod("tabs"; "my-sheet-tabs")
+
+# Kanban of the repo's Claude Code and Codex conversations (To do / Doing / Done) as a right-panel view: mods/kanban.
+# Its button in the tab row comes from my-sheet-tabs.
+| add_child("panel-body"; { id: "kanban", type: "block", content: { mod: "kanban" } })

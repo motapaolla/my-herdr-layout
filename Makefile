@@ -26,13 +26,14 @@ install:
 	fi
 	@$(MAKE) --no-print-directory mods rebuild
 
-# Each mod is checked before it is copied; the To-do lists live in ~/.config/herdr-todo.
+# Each mod is checked before it is copied; the To-do lists live in ~/.config/herdr-todo,
+# the Kanban boards in ~/.config/herdr-kanban.
 mods:
-	@mkdir -p "$(HOME)/.config/herdr-todo"
+	@mkdir -p "$(HOME)/.config/herdr-todo" "$(HOME)/.config/herdr-kanban"
 	@for dir in mods/*/; do \
 		name="$$(basename "$$dir")"; \
 		herdr-app check "$$dir" >/dev/null || { herdr-app check "$$dir"; exit 1; }; \
-		mkdir -p "$(HERDR_HOME)/mods/$$name" && cp "$$dir"* "$(HERDR_HOME)/mods/$$name/"; \
+		mkdir -p "$(HERDR_HOME)/mods/$$name" && cp -R "$$dir". "$(HERDR_HOME)/mods/$$name/"; \
 		echo "installed mod $$name"; \
 	done
 
@@ -65,6 +66,11 @@ status:
 		echo "changes:    my-changes matches Herdr's current Changes"; \
 	else \
 		echo "changes:    Herdr updated its Changes mod: diff upstream/changes-main.js against $(HERDR_HOME)/mods/changes/main.js and bring the changes to mods/my-changes"; \
+	fi
+	@if cmp -s "$(HERDR_HOME)/mods/sheet-tabs/main.js" upstream/sheet-tabs-main.js; then \
+		echo "tabs:       my-sheet-tabs matches Herdr's current tab row"; \
+	else \
+		echo "tabs:       Herdr updated its tab row: diff upstream/sheet-tabs-main.js against $(HERDR_HOME)/mods/sheet-tabs/main.js and bring the changes to mods/my-sheet-tabs"; \
 	fi
 	@if [ -f "$(HERDR_HOME)/layouts/$(NAME).error" ]; then \
 		echo "layout error:"; cat "$(HERDR_HOME)/layouts/$(NAME).error"; exit 1; \

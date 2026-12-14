@@ -4,7 +4,11 @@ import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, setting
 // my-changes: copy of Herdr's `changes` mod (0.1.21) with the file list shown as a tree.
 // Changed from upstream (keep in sync with upstream/changes-main.js in my-herdr-layout):
 //   - this import, `this.folded` in init and refresh, and the list in render ("TREE" below).
-import { treeRows } from "./tree.js";
+//   - syntax colors in diff lines ("SYNTAX" below).
+//   - checkboxes to pick which files go into the commit ("SELECT" below).
+//   - a Push / Publish button beside Commit ("PUSH" below).
+import { treeRows, selectionState, toggleSelection } from "./tree.js";
+import { tokenize, syntaxColor } from "./syntax.js"; // SYNTAX
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
 const scans = globalThis[Symbol.for("herdr.repoStatus.v2")] ??= new Map();
@@ -96,6 +100,7 @@ export default class Changes extends View {
   init(_props, cx) {
     this.files = []; this.rows = []; this.longest = 0; this.gutterChars = 4; this.message = ""; this.handle = cx.focus_handle();
     this.folded = new Set(); // TREE: closed folders
+    this.excluded = new Set(); // SELECT: unchecked paths, left out of the commit
     this.input = InputState.new({ placeholder: "Commit message" });
     this.input.on("change", (_e, cx) => {
       const hadMessage = Boolean(this.message.trim());
@@ -151,7 +156,7 @@ export default class Changes extends View {
     const visiting = next !== this.context?.key;
     if (visiting) {
       this.context?.watch?.pending?.cancel();
-      this.context = { key: next, on, dirtyAt: 0 }; this.root = null; this.files = []; this.open = null; this.folded = new Set();
+      this.context = { key: next, on, dirtyAt: 0 }; this.root = null; this.files = []; this.open = null; this.folded = new Set(); this.excluded = new Set(); this.push = null;
       this.setLines([]); this.message = ""; this.input.set_value(""); this.error = null; this.note = null; this.closed = false; this.limited = false;
       this.loading = false;
     }
@@ -215,8 +220,16 @@ export default class Changes extends View {
           const stat = stats[path] ?? { add: 0, del: 0 };
           files.push({ path, status: s, fresh, ...stat });
         }
+        // PUSH: on a branch with a commit and a remote; ahead counts commits the upstream lacks.
+        const [branch, head, remotes, ahead] = await Promise.all([git(["symbolic-ref", "-q", "--short", "HEAD"]), git(["rev-parse", "--verify", "-q", "HEAD"]), git(["remote"]), git(["rev-list", "--count", "@{u}..HEAD"])]);
+        const names = remotes.code === 0 ? remotes.stdout.split("\n").filter(Boolean) : [];
+        const push = branch.code === 0 && head.code === 0 && names.length
+          ? { remote: names.includes("origin") ? "origin" : names[0], upstream: ahead.code === 0, ahead: ahead.code === 0 ? Number(ahead.stdout.trim()) || 0 : 0 } : null;
         if (!this.current(context)) return;
+        this.push = push;
         this.root = root; this.on = on; this.hasHead = hasHead; this.files = files; this.limited = entries.length > 1000; this.error = null;
+        // SELECT: forget paths that left, so one that comes back starts checked.
+        if (this.excluded.size) { const paths = new Set(files.map(f => f.path)); this.excluded = new Set([...this.excluded].filter(p => paths.has(p))); }
         if (this.open && !files.some((f) => f.path === this.open)) { this.open = null; this.setLines([]); }
         // The first file's diff shows until you pick another.
         if (!this.open && !this.closed && files.length) this.open = files[0].path;
@@ -255,6 +268,9 @@ export default class Changes extends View {
 
   setLines(lines) {
     this.rows = diffRows(lines);
+    // SYNTAX: color each line once; an open /* */ comment carries to the next line within a hunk.
+    const state = {};
+    for (const row of this.rows) { if (row.kind === "@") state.inBlock = false; else if (row.number !== undefined && this.open) row.tokens = tokenize(row.text, this.open, state); }
     this.longest = Math.max(0, ...this.rows.map(row => displayColumns(row.text)));
     this.gutterChars = Math.max(4, String(Math.max(0, ...this.rows.map(row => row.number ?? 0))).length);
   }
@@ -274,35 +290,73 @@ export default class Changes extends View {
   commit(cx) {
     if (!this.message.trim() || !this.root || this.busy || this.loading || this.context?.key !== key()) return;
     const root = this.root, on = this.on, context = this.context, message = this.message.trim();
+    // SELECT: nothing unchecked commits everything, as upstream (also files past the first 1,000).
+    // Otherwise only the checked paths: `commit -- paths` leaves anything else already staged out.
+    const paths = this.files.filter(f => !this.excluded.has(f.path)).map(f => f.path);
+    if (!paths.length) return;
+    const all = this.excluded.size === 0, lit = ["--literal-pathspecs"];
+    const steps = all ? [["add", "-A"], ["commit", "-m", message]]
+      : [[...lit, "add", "-A", "--", ...paths], [...lit, "commit", "-m", message, "--", ...paths]];
     this.busy = true; this.note = null;
     cx.spawn(async (cx) => {
       try {
-        for (const args of [["add", "-A"], ["commit", "-m", message]]) {
+        for (const args of steps) {
           const r = await exec("git", args, { cwd: root, on });
           if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());
         }
-        if (this.current(context)) { this.message = ""; this.input.set_value(""); }
+        if (this.current(context)) { this.message = ""; this.input.set_value(""); this.excluded = new Set(); }
       } catch (e) { if (this.current(context)) this.note = `Commit failed: ${e}`; }
       finally { this.busy = false; this.refresh(cx, true); cx.notify(); }
     });
     cx.notify();
   }
 
+  // PUSH: never forced. No terminal here, so Git must fail rather than wait for a password.
+  pushNow(cx) {
+    const push = this.push;
+    if (!push || !this.root || this.busy || this.loading || this.context?.key !== key()) return;
+    const root = this.root, on = this.on, context = this.context;
+    const args = push.upstream ? ["push"] : ["push", "-u", push.remote, "HEAD"];
+    this.busy = this.pushing = true; this.note = null;
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec("env", ["GIT_TERMINAL_PROMPT=0", "git", ...args], { cwd: root, on, timeout: 120000 });
+        if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());
+      } catch (e) { if (this.current(context)) this.note = `Push failed: ${e}`; }
+      finally { this.busy = this.pushing = false; this.refresh(cx, true); cx.notify(); }
+    });
+    cx.notify();
+  }
+
   gutter(size) { return Math.ceil(this.gutterChars * charWidth(size)) + 2; }
 
-  diffRow({ kind, number, text }, t, size) {
+  diffRow({ kind, number, text, tokens }, t, size) {
     const height = rowHeight(size);
     if (kind === "@") return div().w_full().px(12).h(height).flex_none().truncate().bg(t.raised).text_color(t.dim).child(text);
     return h_flex().w_full().h(height).flex_none().gap(10).when(kind === "+", (e) => e.bg(t.ansi2 + "18")).when(kind === "-", (e) => e.bg(t.ansi1 + "18"))
       .child(div().w(this.gutter(size)).flex_none().text_right().text_color(t.dim).child(number === undefined ? "" : String(number)))
-      .child(div().flex_1().min_w(0).truncate().child(text));
+      .child(!tokens || tokens.length < 2 && !tokens[0]?.kind ? div().flex_1().min_w(0).truncate().child(text) // SYNTAX
+        : h_flex().flex_1().min_w(0).overflow_hidden().whitespace_nowrap().children(tokens.map(tk => {
+          const color = tk.kind && syntaxColor(t)[tk.kind], d = div().flex_none().whitespace_nowrap();
+          return (color ? d.text_color(color) : d).child(tk.text);
+        })));
+  }
+
+  // SELECT: a box that checks or unchecks everything under prefix; the row's own click still opens or folds.
+  checkbox(prefix, t) {
+    const state = selectionState(this.files, prefix, this.excluded), on = state !== "none";
+    return div().id(`check-${prefix}`).size(14).flex_none().flex().items_center().justify_center().rounded(3).border_1()
+      .border_color(on ? t.accent : t.border).when(on, (e) => e.bg(t.accent)).text_color(t.accent_foreground).text_size(10).cursor_pointer()
+      .on_click((_e, cx) => { cx.stop_propagation(); this.excluded = toggleSelection(this.files, prefix, this.excluded); cx.notify(); })
+      .child(state === "all" ? "✓" : state === "some" ? "–" : "");
   }
 
   render(cx) {
     if (key() !== this.context?.key) this.refresh(cx);
     else this.refreshIfDue(cx);
     const t = theme(), size = settings().font_size, add = this.files.reduce((n, f) => n + f.add, 0), del = this.files.reduce((n, f) => n + f.del, 0);
-    const enabled = Boolean(this.message.trim() && this.root && !this.busy && !this.loading);
+    const picked = this.files.length - this.excluded.size; // SELECT
+    const enabled = Boolean(this.message.trim() && this.root && !this.busy && !this.loading && picked > 0);
     const bare = props()?.bare === true;
     const tree = treeRows(this.files, this.folded); // TREE
     return v_flex().id("changes").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(13)
@@ -314,8 +368,9 @@ export default class Changes extends View {
       .child(h_flex().h(bare ? 32 : 42).flex_none().px(14).gap(8).items_center()
         .when(bare, el => el.text_size(12.5))
         .when(!bare, el => el.border_b(1).border_color(t.border))
+        .when(this.files.length > 0, (e) => e.child(this.checkbox("", t))) // SELECT
         .child((bare ? div().font_medium() : div().font_semibold()).child("Changes"))
-        .child(div().px(5).py(1).rounded(4).border_1().border_color(t.border).text_size(10).text_color(t.muted).child(`${this.files.length} files`))
+        .child(div().px(5).py(1).rounded(4).border_1().border_color(t.border).text_size(10).text_color(t.muted).child(this.excluded.size ? `${picked}/${this.files.length} files` : `${this.files.length} files`))
         .child(div().flex_1()).child(div().text_size(11).text_color(t.ansi2).child(`+${add}`)).child(div().text_size(11).text_color(t.ansi1).child(`−${del}`)))
       // overflow_y_scrollbar() wraps the list, so its flex sizing never reached the panel's layout.
       .child(div().flex_1().min_h(44).max_h(tree.length * 28 + 12).relative().border_b(1).border_color(t.border)
@@ -325,11 +380,13 @@ export default class Changes extends View {
         const row = h_flex().h(28).flex_none().pr(8).pl(8 + r.depth * 14).gap(8).items_center().rounded(7).cursor_pointer().hover((s) => s.bg(t.hover));
         if (r.kind === "dir") {
           return totals(row.id(`dir-${r.path}`).on_click((_e, cx) => { if (r.open) this.folded.add(r.path); else this.folded.delete(r.path); cx.notify(); })
+            .child(this.checkbox(r.path, t)) // SELECT
             .child(div().w(14).text_size(10).text_color(t.dim).child(r.open ? "▾" : "▸"))
             .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(r.name)));
         }
         const f = r.file;
         return totals(row.id(`change-${f.path}`).when(this.open === f.path, (e) => e.bg(t.selected)).on_click((_e, cx) => this.pick(f.path, cx))
+          .child(this.checkbox(f.path, t)) // SELECT
           .child(div().w(14).text_size(11).text_color(f.status === "A" ? t.ansi2 : f.status === "D" ? t.ansi1 : f.status === "U" ? t.ansi1 : t.blocked).child(f.status))
           .child(div().flex_1().min_w(0).truncate().child(r.name)));
       })).when(!this.files.length, (e) => e.child(div().p(8).text_color(t.dim).child(this.error || (this.loading ? "Loading changes…" : this.root ? "No uncommitted changes" : "No folder")))))
@@ -344,6 +401,13 @@ export default class Changes extends View {
       .when(Boolean(this.note), (e) => e.child(div().px(10).pb(8).text_size(11).text_color(t.ansi1).child(this.note)))
       .child(h_flex().flex_none().p(10).gap(8).border_t(1).border_color(t.border)
         .child(div().id("commit-message").flex_1().min_w(0).h(32).px(10).flex().items_center().rounded(8).border_1().border_color(this.typing ? t.accent : t.border).cursor_text().on_mouse_down("left", (_e, cx) => cx.stop_propagation()).child(Input.new(this.input).h_full().text_size(12).text_color(t.foreground)))
-        .child(div().id("commit").h(32).px(14).flex().items_center().rounded(8).bg(enabled ? t.solid : t.raised).text_color(enabled ? t.solid_foreground : t.dim).text_size(12).when(enabled, (e) => e.cursor_pointer()).on_click((_e, cx) => this.commit(cx)).child(this.busy ? "Committing…" : "Commit")));
+        .child(div().id("commit").h(32).px(14).flex().items_center().rounded(8).bg(enabled ? t.solid : t.raised).text_color(enabled ? t.solid_foreground : t.dim).text_size(12).when(enabled, (e) => e.cursor_pointer()).on_click((_e, cx) => this.commit(cx)).child(this.busy && !this.pushing ? "Committing…" : "Commit"))
+        .when(Boolean(this.push), (e) => { // PUSH
+          const p = this.push, can = !this.busy && !this.loading && (!p.upstream || p.ahead > 0);
+          return e.child(div().id("push").h(32).px(14).flex().items_center().rounded(8).border_1().border_color(t.border)
+            .text_color(can ? t.foreground : t.dim).text_size(12).when(can, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover)))
+            .on_click((_e, cx) => { if (can) this.pushNow(cx); })
+            .child(this.pushing ? "Pushing…" : p.upstream ? `Push ↑${p.ahead}` : "Publish"));
+        }));
   }
 }
